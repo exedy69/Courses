@@ -33,12 +33,20 @@ class Chapitre:
     legende: str = ""
 
 
-def _etapes(*etapes):
-    """Petite frise « A → B → C » en HTML."""
-    cases = "<td align='center' style='color:#9aa0a6'>&nbsp;→&nbsp;</td>".join(
-        f"<td style='background:#eef3fd; border:1px solid #c6d6f5; "
-        f"padding:6px 8px'>{e}</td>" for e in etapes)
-    return f"<table cellspacing='0' style='margin:8px 0'><tr>{cases}</tr></table>"
+def _etapes(*etapes, par_ligne=4):
+    """Petite frise « A → B → C » en HTML, sur des lignes de 4 étapes au
+    plus (lisible à l'écran comme sur une page A4)."""
+    fleche = "<td align='center' style='color:#9aa0a6'>&nbsp;→&nbsp;</td>"
+    lignes = []
+    for debut in range(0, len(etapes), par_ligne):
+        cases = fleche.join(
+            f"<td style='background:#eef3fd; border:1px solid #c6d6f5; "
+            f"padding:6px 8px'>{e}</td>"
+            for e in etapes[debut:debut + par_ligne])
+        suite = fleche if debut + par_ligne < len(etapes) else ""
+        lignes.append(f"<table cellspacing='0' style='margin:4px 0'>"
+                      f"<tr>{cases}{suite}</tr></table>")
+    return "".join(lignes)
 
 
 CHAPITRES = (

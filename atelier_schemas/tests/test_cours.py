@@ -72,6 +72,19 @@ class TestContenuCours(unittest.TestCase):
         self.assertIn("methode:premier_absent", ids)
 
 
+class TestExportPdf(unittest.TestCase):
+    def test_pdf(self):
+        import tempfile
+        from pathlib import Path
+        from atelier.export_pdf import exporter
+        with tempfile.TemporaryDirectory() as d:
+            chemin = Path(d) / "cours.pdf"
+            exporter(str(chemin))
+            donnees = chemin.read_bytes()
+            self.assertTrue(donnees.startswith(b"%PDF"))
+            self.assertGreater(len(donnees), 20_000)
+
+
 class TestPageCours(unittest.TestCase):
     def setUp(self):
         self.f = FenetrePrincipale(Progression(), random.Random(3))

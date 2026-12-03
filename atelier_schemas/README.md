@@ -51,6 +51,15 @@ python -m atelier
 Variable facultative : `ATELIER_DB=/chemin/progression.db` pour utiliser un
 autre fichier de progression.
 
+## Cours en PDF
+
+```bash
+python -m atelier.export_pdf analyser-avant-de-reparer.pdf
+```
+
+Produit le cours « Analyser avant de réparer » en A4 (même texte que dans
+l'appli, schéma illustré), suivi d'un quiz à cocher et de son corrigé.
+
 ## Tests
 
 ```bash
@@ -71,6 +80,7 @@ atelier/
   symboles.py    symboles SVG + position de leurs bornes
   schemas.py     schémas pédagogiques (composants, nets, géométrie)
   cours.py       cours « Analyser avant de réparer » + son quiz
+  export_pdf.py  export du cours en PDF
   contenu.py     questions des niveaux 1 et 2, aiguillage par niveau
   niveau4.py     questions du niveau 4 (chaîne d'alimentation)
   quiz.py        session chronométrée, correction (sans Qt)
