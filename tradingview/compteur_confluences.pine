@@ -1,0 +1,352 @@
+//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  Compteur de confluences
+//  Vérifie, bougie par bougie, combien de confluences sont réunies pour un
+//  ACHAT et pour une VENTE, et affiche le score dans un tableau.
+//
+//  1. Support / Résistance        5. Bandes de Bollinger magiques
+//  2. Canal parallèle             6. Divergence (RSI)
+//  3. MM50                        7. Retracement Fibonacci
+//  4. Bandes de Bollinger plates  8. Squeeze
+//
+//  Chaque confluence peut être désactivée : le score devient alors X / N,
+//  N = nombre de confluences actives.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("Compteur de confluences", shorttitle = "Confluences", overlay = true,
+     max_bars_back = 500, max_lines_count = 100, max_labels_count = 100, max_boxes_count = 10)
+
+// ─────────────────────────────── Général ───────────────────────────────────
+grpG       = "Général"
+scoreMin   = input.int(5, "Score minimum pour signaler une entrée", minval = 1, maxval = 8, group = grpG)
+atrLen     = input.int(14, "ATR (sert à mesurer la proximité)", minval = 1, group = grpG,
+     tooltip = "Les tolérances « × ATR » de chaque confluence sont des multiples de cet ATR : la règle s'adapte ainsi à toutes les unités de temps et à tous les actifs.")
+montrerSig = input.bool(true, "Flèches d'entrée sur le graphique", group = grpG)
+tablePos   = input.string("En haut à droite", "Position du tableau",
+     options = ["En haut à droite", "En haut à gauche", "En bas à droite", "En bas à gauche"], group = grpG)
+tableTxt   = input.string("Normal", "Taille du texte", options = ["Petit", "Normal", "Grand"], group = grpG)
+
+atr = ta.atr(atrLen)
+
+// ───────────────────────── 1. Support / Résistance ─────────────────────────
+grpSR    = "1. Support / Résistance"
+useSR    = input.bool(true, "Activer", group = grpSR)
+srGauche = input.int(10, "Pivot : bougies à gauche", minval = 1, group = grpSR)
+srDroite = input.int(10, "Pivot : bougies à droite", minval = 1, group = grpSR)
+srNombre = input.int(6, "Nombre de niveaux mémorisés", minval = 1, maxval = 30, group = grpSR)
+srTol    = input.float(0.5, "Tolérance (× ATR)", minval = 0, step = 0.1, group = grpSR)
+montrerSR = input.bool(true, "Tracer les niveaux", group = grpSR)
+
+pivH = ta.pivothigh(high, srGauche, srDroite)
+pivB = ta.pivotlow(low, srGauche, srDroite)
+
+var array<float> niveaux = array.new<float>()
+if not na(pivH)
+    niveaux.unshift(pivH)
+if not na(pivB)
+    niveaux.unshift(pivB)
+while niveaux.size() > srNombre
+    niveaux.pop()
+
+// Un niveau sert de support si la bougie vient le toucher et clôture au-dessus,
+// de résistance si elle le touche et clôture en dessous (gère l'inversion de rôle).
+srLong  = false
+srShort = false
+tolSR   = atr * srTol
+for niv in niveaux
+    srLong  := srLong  or (low  <= niv + tolSR and close >= niv)
+    srShort := srShort or (high >= niv - tolSR and close <= niv)
+srLong  := useSR and srLong
+srShort := useSR and srShort
+
+// ───────────────────────────── 2. Canal parallèle ──────────────────────────
+grpCh    = "2. Canal parallèle"
+useCh    = input.bool(true, "Activer", group = grpCh)
+chLen    = input.int(100, "Longueur (bougies)", minval = 10, maxval = 499, group = grpCh)
+chTol    = input.float(0.5, "Tolérance (× ATR)", minval = 0, step = 0.1, group = grpCh)
+montrerCh = input.bool(true, "Tracer le canal", group = grpCh)
+
+// Droite de régression + parallèles qui passent par les extrêmes.
+chMil0  = ta.linreg(close, chLen, 0)
+chPente = chMil0 - ta.linreg(close, chLen, 1)
+devHaut = 0.0
+devBas  = 0.0
+if bar_index >= chLen
+    for i = 0 to chLen - 1
+        droite = chMil0 - chPente * i
+        devHaut := math.max(devHaut, high[i] - droite)
+        devBas  := math.max(devBas, droite - low[i])
+chHaut = chMil0 + devHaut
+chBas  = chMil0 - devBas
+
+chLong  = useCh and bar_index >= chLen and low  <= chBas  + atr * chTol
+chShort = useCh and bar_index >= chLen and high >= chHaut - atr * chTol
+
+// ──────────────────────────────────── 3. MM50 ──────────────────────────────
+grpMM    = "3. MM50"
+useMM    = input.bool(true, "Activer", group = grpMM)
+mmType   = input.string("SMA", "Type", options = ["SMA", "EMA"], group = grpMM)
+mmLen    = input.int(50, "Période", minval = 1, group = grpMM)
+mmMode   = input.string("Rebond", "Condition", options = ["Rebond", "Tendance"], group = grpMM,
+     tooltip = "Rebond : la bougie touche la MM et clôture du bon côté.\nTendance : il suffit que le prix soit du bon côté de la MM.")
+mmTol    = input.float(0.5, "Tolérance (× ATR, mode Rebond)", minval = 0, step = 0.1, group = grpMM)
+montrerMM = input.bool(true, "Tracer la MM", group = grpMM)
+
+mm = mmType == "SMA" ? ta.sma(close, mmLen) : ta.ema(close, mmLen)
+mmLong  = useMM and (mmMode == "Tendance" ? close > mm : low  <= mm + atr * mmTol and close > mm)
+mmShort = useMM and (mmMode == "Tendance" ? close < mm : high >= mm - atr * mmTol and close < mm)
+
+// ───────────────────────── Bandes de Bollinger (réglages communs) ──────────
+grpBB    = "Bandes de Bollinger (réglages communs aux points 4 et 5)"
+bbLen    = input.int(20, "Période", minval = 2, group = grpBB)
+bbMult   = input.float(2.0, "Écart-type", minval = 0.1, step = 0.1, group = grpBB)
+montrerBB = input.bool(true, "Tracer les bandes", group = grpBB)
+
+[bbMil, bbHaut, bbBas] = ta.bb(close, bbLen, bbMult)
+
+// ───────────────────── 4. Bandes de Bollinger plates ───────────────────────
+grpBBP   = "4. Bandes de Bollinger plates"
+useBBP   = input.bool(true, "Activer", group = grpBBP)
+platBars = input.int(5, "Mesure de la pente sur (bougies)", minval = 1, group = grpBBP)
+platMax  = input.float(0.3, "Variation max de la bande (× ATR)", minval = 0, step = 0.05, group = grpBBP,
+     tooltip = "La bande est considérée plate si elle a bougé de moins de cette valeur sur la période de mesure.")
+platTol  = input.float(0.3, "Tolérance de contact (× ATR)", minval = 0, step = 0.1, group = grpBBP)
+
+hautPlat = math.abs(bbHaut - bbHaut[platBars]) <= atr * platMax
+basPlat  = math.abs(bbBas  - bbBas[platBars])  <= atr * platMax
+
+bbpLong  = useBBP and basPlat  and low  <= bbBas  + atr * platTol
+bbpShort = useBBP and hautPlat and high >= bbHaut - atr * platTol
+
+// ───────────────────── 5. Bandes de Bollinger magiques ─────────────────────
+grpBBM   = "5. Bandes de Bollinger magiques"
+useBBM   = input.bool(true, "Activer", group = grpBBM)
+bbmValid = input.int(3, "Signal valable pendant (bougies)", minval = 0, group = grpBBM,
+     tooltip = "Réintégration : une bougie a clôturé HORS de la bande, puis une bougie clôture de nouveau À L'INTÉRIEUR. Achat sur la bande basse, vente sur la bande haute.")
+
+reintegBas  = close > bbBas  and close[1] < bbBas[1]
+reintegHaut = close < bbHaut and close[1] > bbHaut[1]
+depuisReintegBas  = nz(ta.barssince(reintegBas),  9999)
+depuisReintegHaut = nz(ta.barssince(reintegHaut), 9999)
+bbmLong  = useBBM and depuisReintegBas  <= bbmValid
+bbmShort = useBBM and depuisReintegHaut <= bbmValid
+
+// ─────────────────────────────── 6. Divergence ─────────────────────────────
+grpDiv   = "6. Divergence (RSI)"
+useDiv   = input.bool(true, "Activer", group = grpDiv)
+rsiLen   = input.int(14, "Période du RSI", minval = 2, group = grpDiv)
+dvGauche = input.int(5, "Pivot : bougies à gauche", minval = 1, group = grpDiv)
+dvDroite = input.int(5, "Pivot : bougies à droite", minval = 1, group = grpDiv)
+dvEcart  = input.int(60, "Écart max entre deux pivots (bougies)", minval = 5, group = grpDiv)
+dvValid  = input.int(10, "Signal valable pendant (bougies)", minval = 0, group = grpDiv)
+montrerDiv = input.bool(true, "Tracer les divergences", group = grpDiv)
+
+rsi    = ta.rsi(close, rsiLen)
+rsiPB  = ta.pivotlow(rsi, dvGauche, dvDroite)
+rsiPH  = ta.pivothigh(rsi, dvGauche, dvDroite)
+
+var float prevBasRsi  = na
+var float prevBasPrix = na
+var int   prevBasBar  = na
+var float prevHautRsi  = na
+var float prevHautPrix = na
+var int   prevHautBar  = na
+var int   derniereDivH = na
+var int   derniereDivB = na
+
+// Divergence haussière : le prix fait un plus bas plus bas, le RSI un plus bas plus haut.
+if not na(rsiPB)
+    prix = low[dvDroite]
+    barP = bar_index - dvDroite
+    if not na(prevBasRsi) and barP - prevBasBar <= dvEcart and prix < prevBasPrix and rsiPB > prevBasRsi
+        derniereDivH := bar_index
+        if montrerDiv
+            line.new(prevBasBar, prevBasPrix, barP, prix, color = color.new(#089981, 0), width = 2)
+    prevBasRsi  := rsiPB
+    prevBasPrix := prix
+    prevBasBar  := barP
+
+// Divergence baissière : le prix fait un plus haut plus haut, le RSI un plus haut plus bas.
+if not na(rsiPH)
+    prix = high[dvDroite]
+    barP = bar_index - dvDroite
+    if not na(prevHautRsi) and barP - prevHautBar <= dvEcart and prix > prevHautPrix and rsiPH < prevHautRsi
+        derniereDivB := bar_index
+        if montrerDiv
+            line.new(prevHautBar, prevHautPrix, barP, prix, color = color.new(#F23645, 0), width = 2)
+    prevHautRsi  := rsiPH
+    prevHautPrix := prix
+    prevHautBar  := barP
+
+divLong  = useDiv and not na(derniereDivH) and bar_index - derniereDivH <= dvValid
+divShort = useDiv and not na(derniereDivB) and bar_index - derniereDivB <= dvValid
+
+// ─────────────────────────── 7. Retracement Fibonacci ──────────────────────
+grpFib   = "7. Retracement Fibonacci"
+useFib   = input.bool(true, "Activer", group = grpFib)
+fibLook  = input.int(100, "Recherche du dernier swing (bougies)", minval = 10, maxval = 499, group = grpFib)
+fibDebut = input.float(0.5, "Zone d'entrée : de", minval = 0, maxval = 1, step = 0.001, group = grpFib)
+fibFin   = input.float(0.618, "Zone d'entrée : à", minval = 0, maxval = 1, step = 0.001, group = grpFib)
+fibTol   = input.float(0.2, "Tolérance (× ATR)", minval = 0, step = 0.1, group = grpFib)
+montrerFib = input.bool(true, "Tracer les niveaux", group = grpFib)
+
+fibH    = ta.highest(high, fibLook)
+fibB    = ta.lowest(low, fibLook)
+fibHBar = ta.highestbars(high, fibLook)   // décalage négatif
+fibBBar = ta.lowestbars(low, fibLook)
+fibAmp  = fibH - fibB
+haussier = fibBBar < fibHBar               // le plus bas est plus ancien que le plus haut
+rMin = math.min(fibDebut, fibFin)
+rMax = math.max(fibDebut, fibFin)
+tolF = atr * fibTol
+
+// Swing haussier : on cherche un retour du prix dans la zone, mesurée depuis le plus haut.
+zLHaut = fibH - fibAmp * rMin
+zLBas  = fibH - fibAmp * rMax
+// Swing baissier : on cherche un rebond du prix dans la zone, mesurée depuis le plus bas.
+zSBas  = fibB + fibAmp * rMin
+zSHaut = fibB + fibAmp * rMax
+
+fibLong  = useFib and haussier     and low <= zLHaut + tolF and high >= zLBas - tolF
+fibShort = useFib and not haussier and low <= zSHaut + tolF and high >= zSBas - tolF
+
+// ──────────────────────────────── 8. Squeeze ───────────────────────────────
+grpSq    = "8. Squeeze"
+useSq    = input.bool(true, "Activer", group = grpSq)
+sqLen    = input.int(20, "Période", minval = 2, group = grpSq)
+sqBB     = input.float(2.0, "Bollinger : écart-type", step = 0.1, group = grpSq)
+sqKC     = input.float(1.5, "Keltner : multiplicateur", step = 0.1, group = grpSq)
+sqValid  = input.int(5, "Valable après la libération (bougies)", minval = 0, group = grpSq,
+     tooltip = "Confluence si le squeeze est actif ou vient de se libérer. Le sens (achat / vente) est donné par le momentum.")
+montrerSq = input.bool(true, "Points de squeeze en bas du graphique", group = grpSq)
+
+[_, sqBBHaut, sqBBBas] = ta.bb(close, sqLen, sqBB)
+kcMil  = ta.sma(close, sqLen)
+kcLarg = ta.sma(ta.tr(true), sqLen) * sqKC
+sqOn   = sqBBBas > kcMil - kcLarg and sqBBHaut < kcMil + kcLarg
+sqLibere = sqOn[1] and not sqOn
+momentum = ta.linreg(close - math.avg(math.avg(ta.highest(high, sqLen), ta.lowest(low, sqLen)), kcMil), sqLen, 0)
+depuisLiberation = nz(ta.barssince(sqLibere), 9999)
+sqRecent = sqOn or depuisLiberation <= sqValid
+
+sqLong  = useSq and sqRecent and momentum > 0
+sqShort = useSq and sqRecent and momentum < 0
+
+// ─────────────────────────────────── Score ─────────────────────────────────
+pt(bool b) => b ? 1 : 0
+
+nbActives  = pt(useSR) + pt(useCh) + pt(useMM) + pt(useBBP) + pt(useBBM) + pt(useDiv) + pt(useFib) + pt(useSq)
+scoreLong  = pt(srLong)  + pt(chLong)  + pt(mmLong)  + pt(bbpLong)  + pt(bbmLong)  + pt(divLong)  + pt(fibLong)  + pt(sqLong)
+scoreShort = pt(srShort) + pt(chShort) + pt(mmShort) + pt(bbpShort) + pt(bbmShort) + pt(divShort) + pt(fibShort) + pt(sqShort)
+
+entreeLong  = scoreLong  >= scoreMin and scoreLong[1]  < scoreMin
+entreeShort = scoreShort >= scoreMin and scoreShort[1] < scoreMin
+
+// ───────────────────────────────── Tracés ──────────────────────────────────
+plot(montrerMM ? mm : na, "MM", color = color.new(#FF9800, 0), linewidth = 2)
+pH = plot(montrerBB ? bbHaut : na, "Bollinger haute", color = color.new(#2962FF, 30))
+pB = plot(montrerBB ? bbBas  : na, "Bollinger basse", color = color.new(#2962FF, 30))
+plot(montrerBB ? bbMil : na, "Bollinger milieu", color = color.new(#2962FF, 70))
+fill(pH, pB, color = color.new(#2962FF, 95), title = "Fond Bollinger")
+
+plotshape(montrerSq and sqOn, "Squeeze actif", shape.circle, location.bottom, color.new(#F23645, 0), size = size.tiny)
+plotshape(montrerSig and entreeLong,  "Entrée achat", shape.triangleup,   location.belowbar,
+     color.new(#089981, 0), size = size.small, text = "Achat", textcolor = color.new(#089981, 0))
+plotshape(montrerSig and entreeShort, "Entrée vente", shape.triangledown, location.abovebar,
+     color.new(#F23645, 0), size = size.small, text = "Vente", textcolor = color.new(#F23645, 0))
+
+// Niveaux S/R, canal et Fibonacci : redessinés sur la dernière bougie seulement.
+var array<line>  dessinsLignes = array.new<line>()
+var array<label> dessinsLabels = array.new<label>()
+var box zoneFib = na
+
+if barstate.islast
+    for l in dessinsLignes
+        l.delete()
+    dessinsLignes.clear()
+    for lb in dessinsLabels
+        lb.delete()
+    dessinsLabels.clear()
+    zoneFib.delete()
+
+    if montrerSR and useSR
+        for niv in niveaux
+            dessinsLignes.push(line.new(bar_index - 1, niv, bar_index, niv, extend = extend.both,
+                 color = color.new(#787B86, 40), style = line.style_dashed))
+
+    if montrerCh and useCh and bar_index >= chLen
+        x0 = bar_index - chLen + 1
+        m0 = chMil0 - chPente * (chLen - 1)
+        dessinsLignes.push(line.new(x0, m0 + devHaut, bar_index, chHaut, color = color.new(#9C27B0, 0), width = 2))
+        dessinsLignes.push(line.new(x0, m0 - devBas,  bar_index, chBas,  color = color.new(#9C27B0, 0), width = 2))
+        dessinsLignes.push(line.new(x0, m0, bar_index, chMil0, color = color.new(#9C27B0, 60), style = line.style_dotted))
+
+    if montrerFib and useFib
+        xDebut = bar_index + math.min(fibHBar, fibBBar)
+        for r in array.from(0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
+            prixNiv = haussier ? fibH - fibAmp * r : fibB + fibAmp * r
+            dessinsLignes.push(line.new(xDebut, prixNiv, bar_index + 10, prixNiv, color = color.new(#FFC107, 30)))
+            dessinsLabels.push(label.new(bar_index + 10, prixNiv, str.tostring(r, "0.###") + "  (" + str.tostring(prixNiv, format.mintick) + ")",
+                 style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(#FFC107, 0), size = size.small))
+        zHaut = haussier ? zLHaut : zSHaut
+        zBas  = haussier ? zLBas  : zSBas
+        zoneFib := box.new(xDebut, zHaut, bar_index + 10, zBas, border_color = color.new(#FFC107, 100), bgcolor = color.new(#FFC107, 85))
+
+// ──────────────────────────────── Tableau ──────────────────────────────────
+posTab = switch tablePos
+    "En haut à gauche" => position.top_left
+    "En bas à droite"  => position.bottom_right
+    "En bas à gauche"  => position.bottom_left
+    => position.top_right
+taille = switch tableTxt
+    "Petit" => size.small
+    "Grand" => size.large
+    => size.normal
+
+fond     = color.new(#131722, 10)
+fondTete = color.new(#2A2E39, 0)
+vert     = color.new(#089981, 25)
+rouge    = color.new(#F23645, 25)
+gris     = color.new(#787B86, 0)
+
+var table tb = table.new(posTab, 3, 11, border_width = 1, border_color = color.new(#363A45, 0), frame_width = 1, frame_color = color.new(#363A45, 0))
+
+coche(bool actif, bool ok) => actif ? (ok ? "✔" : "✘") : "—"
+
+ligne(int r, string nom, bool actif, bool okL, bool okS) =>
+    table.cell(tb, 0, r, nom, text_color = actif ? color.white : gris, bgcolor = fond, text_halign = text.align_left, text_size = taille)
+    table.cell(tb, 1, r, coche(actif, okL), text_color = actif ? color.white : gris, bgcolor = actif and okL ? vert : fond, text_size = taille)
+    table.cell(tb, 2, r, coche(actif, okS), text_color = actif ? color.white : gris, bgcolor = actif and okS ? rouge : fond, text_size = taille)
+
+if barstate.islast
+    table.cell(tb, 0, 0, "Confluence", text_color = color.white, bgcolor = fondTete, text_size = taille)
+    table.cell(tb, 1, 0, "Achat", text_color = color.new(#089981, 0), bgcolor = fondTete, text_size = taille)
+    table.cell(tb, 2, 0, "Vente", text_color = color.new(#F23645, 0), bgcolor = fondTete, text_size = taille)
+
+    ligne(1, "Support / Résistance", useSR,  srLong,  srShort)
+    ligne(2, "Canal parallèle",      useCh,  chLong,  chShort)
+    ligne(3, mmType + str.tostring(mmLen) + " (" + str.lower(mmMode) + ")", useMM, mmLong, mmShort)
+    ligne(4, "Bollinger plates",     useBBP, bbpLong, bbpShort)
+    ligne(5, "Bollinger magiques",   useBBM, bbmLong, bbmShort)
+    ligne(6, "Divergence RSI",       useDiv, divLong, divShort)
+    ligne(7, "Retracement Fibo",     useFib, fibLong, fibShort)
+    ligne(8, "Squeeze",              useSq,  sqLong,  sqShort)
+
+    okL = scoreLong  >= scoreMin
+    okS = scoreShort >= scoreMin
+    table.cell(tb, 0, 9, "Score", text_color = color.white, bgcolor = fondTete, text_halign = text.align_left, text_size = taille)
+    table.cell(tb, 1, 9, str.tostring(scoreLong)  + " / " + str.tostring(nbActives), text_color = color.white, bgcolor = okL ? vert : fondTete, text_size = taille)
+    table.cell(tb, 2, 9, str.tostring(scoreShort) + " / " + str.tostring(nbActives), text_color = color.white, bgcolor = okS ? rouge : fondTete, text_size = taille)
+
+    table.cell(tb, 0, 10, "Entrée (min " + str.tostring(scoreMin) + ")", text_color = color.white, bgcolor = fondTete, text_halign = text.align_left, text_size = taille)
+    table.cell(tb, 1, 10, okL ? "OUI" : "non", text_color = okL ? color.white : gris, bgcolor = okL ? vert : fond, text_size = taille)
+    table.cell(tb, 2, 10, okS ? "OUI" : "non", text_color = okS ? color.white : gris, bgcolor = okS ? rouge : fond, text_size = taille)
+
+// ───────────────────────────────── Alertes ─────────────────────────────────
+// Créer une alerte sur l'indicateur avec « N'importe quel appel de fonction alert() ».
+if entreeLong
+    alert("Confluences ACHAT : " + str.tostring(scoreLong) + "/" + str.tostring(nbActives) + " sur " + syminfo.ticker, alert.freq_once_per_bar_close)
+if entreeShort
+    alert("Confluences VENTE : " + str.tostring(scoreShort) + "/" + str.tostring(nbActives) + " sur " + syminfo.ticker, alert.freq_once_per_bar_close)
+
+alertcondition(entreeLong,  "Confluences achat", "Score de confluences achat atteint sur {{ticker}}")
+alertcondition(entreeShort, "Confluences vente", "Score de confluences vente atteint sur {{ticker}}")
