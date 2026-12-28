@@ -49,3 +49,7 @@ flutter run
 Push sur `main` → GitHub Actions (`.github/workflows/build-apk.yml`) : analyse, tests, build APK arm64 signé, publication dans la Release `latest` (`frigo-malin.apk`). Un lancement manuel sur une autre branche compile et teste sans publier. Les actions sont épinglées par commit et les secrets limités à l'étape de signature. Sans les 4 secrets de signature, la CI compile mais ne publie pas (APK en artefact seulement).
 
 Secrets attendus : `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+
+## Dossier `robot-or/`
+
+Projet séparé (robot de trading sur l'or), sans lien avec l'appli Flutter. Toute modification des règles doit être reportée dans `simulateur.py`, `RobotOr.mq5` et les scripts Pine, puis vérifiée avec `tests/tester.py` (voir `robot-or/README.md`). Ne pas committer de données de marché.

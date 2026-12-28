@@ -1,0 +1,121 @@
+//@version=6
+// Robot Or — moteur volume profile sur XAUUSD, bougies 4 heures.
+// Entrée quand la clôture sort de la zone de valeur (70 % du volume) des 10 dernières séances,
+// dans le sens de la tendance EMA 50/200. Stop suiveur à 3 x ATR(20).
+strategy("Robot Or - volume profile 4h", shorttitle="Robot Or VP", overlay=true,
+     initial_capital=10000, currency=currency.USD, max_bars_back=500,
+     commission_type=strategy.commission.percent, commission_value=0.015,
+     margin_long=5, margin_short=5, process_orders_on_close=false, calc_on_every_tick=false)
+
+g1 = "Risque"
+risque  = input.float(1.0, "Risque par trade (% du capital)", minval=0.1, maxval=3.0, step=0.1, group=g1)
+levier  = input.float(1.0, "Exposition max (x capital)", minval=0.1, maxval=5.0, step=0.1, group=g1)
+achats  = input.bool(true, "Autoriser les achats", group=g1)
+ventes  = input.bool(true, "Autoriser les ventes à découvert", group=g1)
+g2 = "Stratégie (réglages testés, à ne pas optimiser)"
+jours   = input.int(10, "Séances dans le profil", minval=1, maxval=30, group=g2)
+part    = input.float(70, "Zone de valeur (% du volume)", minval=50, maxval=95, group=g2) / 100
+emaR    = input.int(50, "EMA rapide", minval=2, group=g2)
+emaL    = input.int(200, "EMA lente", minval=3, group=g2)
+atrN    = input.int(20, "Période ATR", minval=2, group=g2)
+atrK    = input.float(3.0, "Distance du stop (x ATR)", minval=0.5, step=0.25, group=g2)
+CASES   = 60
+
+if timeframe.in_seconds() != 14400
+    runtime.error("Ce moteur se lance sur un graphique en 4 heures (4h).")
+
+atr      = ta.atr(atrN)
+moyR     = ta.ema(close, emaR)
+moyL     = ta.ema(close, emaL)
+haussier = moyR > moyL
+
+// Renvoie [POC, haut de zone, bas de zone] des nb bougies qui précèdent la bougie actuelle.
+profil(int nb) =>
+    float bas  = low[1]
+    float haut = high[1]
+    for i = 1 to nb
+        bas  := math.min(bas, low[i])
+        haut := math.max(haut, high[i])
+    float pas = (haut - bas) / CASES
+    float poc = bas
+    float vah = bas
+    float val = bas
+    if pas > 0
+        array<float> p = array.new_float(CASES, 0.0)
+        for i = 1 to nb
+            int a = math.min(int((low[i] - bas) / pas), CASES - 1)
+            int b = math.min(int((high[i] - bas) / pas), CASES - 1)
+            for k = a to b
+                array.set(p, k, array.get(p, k) + volume[i] / (b - a + 1))
+        int x = array.indexof(p, array.max(p))
+        int y = x
+        float somme = array.get(p, x)
+        float cible = array.sum(p) * part
+        poc := bas + (x + 0.5) * pas
+        while somme < cible and (x > 0 or y < CASES - 1)
+            float dessus  = y < CASES - 1 ? array.get(p, y + 1) : -1.0
+            float dessous = x > 0 ? array.get(p, x - 1) : -1.0
+            if dessus >= dessous
+                y += 1
+                somme += dessus
+            else
+                x -= 1
+                somme += dessous
+        vah := bas + (y + 1) * pas
+        val := bas + x * pas
+    [poc, vah, val]
+
+// Ouverture des séances : le profil est recalculé une fois par jour, sur des séances terminées.
+var array<int> debuts = array.new_int()
+var float poc = na
+var float vah = na
+var float val = na
+// Une séance commence à 17 h, heure de New York (décalage de 7 h pour changer de jour à ce moment).
+int jourSeance = dayofmonth(time + 7 * 3600 * 1000, "America/New_York")
+nouvelleSeance = jourSeance != nz(jourSeance[1], jourSeance)
+if nouvelleSeance
+    array.push(debuts, bar_index)
+    if array.size(debuts) > jours + 1
+        array.shift(debuts)
+int nbBougies = 0
+if nouvelleSeance and array.size(debuts) == jours + 1
+    nbBougies := bar_index - array.get(debuts, 0)
+if nbBougies > 0 and nbBougies < 490
+    [p0, p1, p2] = profil(nbBougies)
+    poc := p0
+    vah := p1
+    val := p2
+
+var float stopActuel = na
+var float extreme    = na
+var float distance   = na
+
+if strategy.position_size != 0
+    bool enAchat = strategy.position_size > 0
+    if na(stopActuel)
+        extreme := strategy.position_avg_price
+        stopActuel := enAchat ? extreme - distance : extreme + distance
+    extreme := enAchat ? math.max(extreme, high) : math.min(extreme, low)
+    stopActuel := enAchat ? math.max(stopActuel, extreme - atrK * atr) : math.min(stopActuel, extreme + atrK * atr)
+    if enAchat != haussier
+        strategy.close("VP", comment="Tendance")
+    else
+        strategy.exit("Stop", "VP", stop=stopActuel, comment="Stop")
+else
+    stopActuel := na
+    extreme := na
+    bool achat = achats and haussier and close > vah and close[1] <= vah
+    bool vente = ventes and not haussier and close < val and close[1] >= val
+    if (achat or vente) and strategy.equity > 0
+        distance := atrK * atr
+        float q = math.min(strategy.equity * risque / 100 / distance, strategy.equity * levier / close) / syminfo.pointvalue
+        strategy.entry("VP", achat ? strategy.long : strategy.short, qty=q, comment=achat ? "Achat" : "Vente")
+        strategy.exit("Stop", "VP", loss=distance / syminfo.mintick, comment="Stop")
+
+plot(poc, "POC", color=color.new(color.yellow, 0), linewidth=2, style=plot.style_stepline)
+plot(vah, "Haut de zone de valeur", color=color.new(color.teal, 0), style=plot.style_stepline)
+plot(val, "Bas de zone de valeur", color=color.new(color.maroon, 0), style=plot.style_stepline)
+plot(stopActuel, "Stop", color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+plot(moyR, "EMA rapide", color=color.new(color.orange, 40))
+plot(moyL, "EMA lente", color=color.new(color.blue, 40))
+bgcolor(haussier ? color.new(color.green, 94) : color.new(color.red, 94))
